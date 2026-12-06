@@ -94,8 +94,8 @@ function renderFitnessTab() {
   const totalKm = runs.reduce((a, r) => a + r.distance_km, 0);
   const totalSec = runs.reduce((a, r) => a + r.moving_time_s, 0);
   const totalElev = runs.reduce((a, r) => a + r.elevation_m, 0);
-  const efRuns = runs.filter((r) => r.ef !== null);
-  const avgEf = efRuns.length ? efRuns.reduce((a, r) => a + r.ef, 0) / efRuns.length : null;
+  const efRuns = runs.filter((r) => (r.gap_ef ?? r.ef) !== null);
+  const avgEf = efRuns.length ? efRuns.reduce((a, r) => a + (r.gap_ef ?? r.ef), 0) / efRuns.length : null;
   const avgSpeed = totalSec > 0 ? (totalKm * 1000) / totalSec : 0;
 
   kpiEl.innerHTML = `
@@ -103,18 +103,19 @@ function renderFitnessTab() {
     <div class="kpi"><div class="label">Distance</div><div class="value">${(state.unit === "mi" ? totalKm * KM_TO_MI : totalKm).toFixed(1)} ${state.unit}</div><div class="sub">${fmtDuration(totalSec)} moving</div></div>
     <div class="kpi"><div class="label">Avg Pace</div><div class="value">${fmtPaceFromSpeed(avgSpeed)}</div><div class="sub">Weighted across runs</div></div>
     <div class="kpi"><div class="label">Elevation Gain</div><div class="value">${Math.round(totalElev).toLocaleString()} m</div><div class="sub">Total climbed</div></div>
-    <div class="kpi"><div class="label">Mean Efficiency</div><div class="value">${avgEf ? avgEf.toFixed(3) : "-"}</div><div class="sub">m / heartbeat</div></div>
+    <div class="kpi"><div class="label">Mean GAP EF</div><div class="value">${avgEf ? avgEf.toFixed(3) : "-"}</div><div class="sub">Terrain-adjusted m/beat</div></div>
   `;
 
   // Chronological order for charts
   const chrono = [...runs].reverse();
 
-  // EF Chart + 7-run rolling average
+  // EF & GAP EF Chart + 7-run rolling average
   const efPts = chrono.filter((r) => r.ef !== null);
   const efLabels = efPts.map((r) => fmtDateDMY(r.date));
   const efVals = efPts.map((r) => r.ef);
-  const efRoll = efVals.map((_, i) => {
-    const slice = efVals.slice(Math.max(0, i - 6), i + 1);
+  const gapEfVals = efPts.map((r) => r.gap_ef ?? r.ef);
+  const gapRoll = gapEfVals.map((_, i) => {
+    const slice = gapEfVals.slice(Math.max(0, i - 6), i + 1);
     return Number((slice.reduce((a, b) => a + b, 0) / slice.length).toFixed(3));
   });
 
@@ -125,17 +126,25 @@ function renderFitnessTab() {
       labels: efLabels,
       datasets: [
         {
-          label: "Run EF",
+          label: "Raw EF",
           data: efVals,
-          borderColor: "rgba(56, 189, 248, 0.55)",
-          backgroundColor: "rgba(56, 189, 248, 0.7)",
+          borderColor: "rgba(56, 189, 248, 0.35)",
+          pointRadius: 2,
+          borderWidth: 1,
+          tension: 0.2,
+        },
+        {
+          label: "GAP EF (Terrain-Adjusted)",
+          data: gapEfVals,
+          borderColor: "rgba(52, 211, 153, 0.7)",
+          backgroundColor: "rgba(52, 211, 153, 0.7)",
           pointRadius: 3,
           borderWidth: 1.5,
           tension: 0.2,
         },
         {
-          label: "7-Run Rolling Avg",
-          data: efRoll,
+          label: "7-Run Rolling GAP EF",
+          data: gapRoll,
           borderColor: "#fc5200",
           borderWidth: 2.5,
           pointRadius: 0,
@@ -211,6 +220,8 @@ function renderFitnessTab() {
   tbody.innerHTML = runs
     .map((r) => {
       const dec = r.decoupling_pct !== null ? `${r.decoupling_pct > 0 ? "+" : ""}${r.decoupling_pct.toFixed(1)}%` : "-";
+      const gapStr = r.gap_speed ? fmtPaceFromSpeed(r.gap_speed) : "-";
+      const gapEfVal = r.gap_ef ?? r.ef;
       return `
         <tr data-id="${r.id}">
           <td>${fmtDateDMY(r.date)}</td>
@@ -219,9 +230,10 @@ function renderFitnessTab() {
           <td>${fmtDuration(r.moving_time_s)}</td>
           <td>${Math.round(r.elevation_m)} m</td>
           <td>${fmtPaceFromSpeed(r.avg_speed)}</td>
+          <td>${gapStr}</td>
           <td>${r.avg_hr ? Math.round(r.avg_hr) : "-"}</td>
           <td>${r.max_hr || "-"}</td>
-          <td>${r.ef !== null ? r.ef.toFixed(3) : "-"}</td>
+          <td>${gapEfVal !== null ? gapEfVal.toFixed(3) : "-"}</td>
           <td>${dec}</td>
         </tr>`;
     })

@@ -16,14 +16,23 @@ def _round_or_none(val: Optional[float], digits: int = 1) -> Optional[float]:
     return round(val, digits) if val is not None else None
 
 
+def _minetti_multiplier(grade_pct: float) -> float:
+    """Minetti energy-cost multiplier relative to flat running."""
+    i = max(-0.35, min(0.35, grade_pct / 100.0))
+    cost = 155.4 * (i ** 5) - 30.4 * (i ** 4) - 43.3 * (i ** 3) + 46.3 * (i ** 2) + 19.5 * i + 3.6
+    return max(0.65, min(2.4, cost / 3.6))
+
+
 def compute_stream_metrics(act: dict[str, Any], streams: dict[str, Any]) -> dict[str, Any]:
-    """Compute Efficiency Factor, aerobic decoupling, cadence, and flat pace@HR from streams."""
+    """Compute Efficiency Factor, GAP EF, aerobic decoupling, cadence, and flat pace@HR."""
     vel = streams.get("velocity_smooth", {}).get("data", [])
     hr = streams.get("heartrate", {}).get("data", [])
     cad = streams.get("cadence", {}).get("data", [])
     grd = streams.get("grade_smooth", {}).get("data", [])
 
     ef: Optional[float] = None
+    gap_ef: Optional[float] = None
+    gap_speed: Optional[float] = None
     decoupling: Optional[float] = None
     avg_hr_stream: Optional[float] = None
     flat_pace_sec: Optional[float] = None
@@ -45,7 +54,18 @@ def compute_stream_metrics(act: dict[str, Any], streams: dict[str, Any]) -> dict
                 if ef1 > 0:
                     decoupling = round(((ef1 - ef2) / ef1) * 100.0, 1)
 
-        if grd:
+        if grd and len(grd) == len(vel):
+            gap_pts = [
+                (v * _minetti_multiplier(g), h)
+                for v, h, g in zip(vel, hr, grd)
+                if v > 1.2 and h > 60
+            ]
+            if len(gap_pts) >= 20:
+                avg_gap_v = sum(gv for gv, _ in gap_pts) / len(gap_pts)
+                avg_gap_h = sum(h for _, h in gap_pts) / len(gap_pts)
+                gap_speed = round(avg_gap_v, 3)
+                gap_ef = round((avg_gap_v * 60.0) / avg_gap_h, 3)
+
             flat_pts = [v for v, h, g in zip(vel, hr, grd) if v > 1.5 and 145 <= h <= 160 and abs(g) <= 2.0]
             if len(flat_pts) >= 45:
                 mean_flat_v = sum(flat_pts) / len(flat_pts)
@@ -64,6 +84,8 @@ def compute_stream_metrics(act: dict[str, Any], streams: dict[str, Any]) -> dict
         "avg_hr": avg_hr_stream or act.get("average_heartrate"),
         "avg_cadence": avg_cad,
         "ef": ef,
+        "gap_ef": gap_ef,
+        "gap_speed": gap_speed,
         "decoupling_pct": decoupling,
         "flat_pace_at_hr_sec": flat_pace_sec,
     }
@@ -152,6 +174,8 @@ def build() -> None:
             "avg_hr": act.get("average_heartrate"),
             "avg_cadence": round(float(act["average_cadence"]) * 2, 1) if act.get("average_cadence") else None,
             "ef": None,
+            "gap_ef": None,
+            "gap_speed": None,
             "decoupling_pct": None,
             "flat_pace_at_hr_sec": None,
         }
@@ -167,10 +191,12 @@ def build() -> None:
             "elapsed_time_s": int(act.get("elapsed_time", 0)),
             "elevation_m": round(act.get("total_elevation_gain", 0.0), 1),
             "avg_speed": round(act.get("average_speed", 0.0), 3),
+            "gap_speed": metrics["gap_speed"],
             "avg_hr": _round_or_none(metrics["avg_hr"], 1),
             "max_hr": int(round(act["max_heartrate"])) if act.get("max_heartrate") else None,
             "avg_cadence": metrics["avg_cadence"],
             "ef": metrics["ef"],
+            "gap_ef": metrics["gap_ef"],
             "decoupling_pct": metrics["decoupling_pct"],
             "flat_pace_at_hr_sec": metrics["flat_pace_at_hr_sec"],
             "has_streams": web_stream_path.exists(),
