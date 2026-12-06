@@ -136,25 +136,19 @@ def downsample_streams(streams: dict[str, Any], max_points: int = MAX_STREAM_POI
     return out
 
 
-def build() -> None:
-    WEB_DATA_DIR.mkdir(parents=True, exist_ok=True)
-    WEB_STREAMS_DIR.mkdir(parents=True, exist_ok=True)
+def _build_dataset(raw_summary_path: Path, web_json_path: Path, include_run_metrics: bool) -> int:
+    items_by_id: dict[int, dict[str, Any]] = {}
+    if web_json_path.exists():
+        for item in json.loads(web_json_path.read_text(encoding="utf-8")):
+            items_by_id[item["id"]] = item
 
-    runs_by_id: dict[int, dict[str, Any]] = {}
-    web_runs_path = WEB_DATA_DIR / "runs.json"
-    if web_runs_path.exists():
-        for item in json.loads(web_runs_path.read_text(encoding="utf-8")):
-            runs_by_id[item["id"]] = item
-
-    raw_summary_path = RAW_DATA_DIR / "runs_summary.json"
     if not raw_summary_path.exists():
-        print("No raw runs_summary.json found; nothing to update.")
-        return
+        return 0
 
-    raw_runs = json.loads(raw_summary_path.read_text(encoding="utf-8"))
+    raw_items = json.loads(raw_summary_path.read_text(encoding="utf-8"))
     written_streams = 0
 
-    for act in raw_runs:
+    for act in raw_items:
         rid = act["id"]
         raw_stream_path = RAW_DATA_DIR / f"streams_{rid}.json"
         web_stream_path = WEB_STREAMS_DIR / f"{rid}.json"
@@ -170,19 +164,22 @@ def build() -> None:
                 )
                 written_streams += 1
 
-        metrics = compute_stream_metrics(act, streams) if streams else {
-            "avg_hr": act.get("average_heartrate"),
-            "avg_cadence": round(float(act["average_cadence"]) * 2, 1) if act.get("average_cadence") else None,
-            "ef": None,
-            "gap_ef": None,
-            "gap_speed": None,
-            "decoupling_pct": None,
-            "flat_pace_at_hr_sec": None,
-        }
+        if include_run_metrics and streams:
+            metrics = compute_stream_metrics(act, streams)
+        else:
+            metrics = {
+                "avg_hr": act.get("average_heartrate"),
+                "avg_cadence": round(float(act["average_cadence"]) * 2, 1) if act.get("average_cadence") else None,
+                "ef": None,
+                "gap_ef": None,
+                "gap_speed": None,
+                "decoupling_pct": None,
+                "flat_pace_at_hr_sec": None,
+            }
 
-        runs_by_id[rid] = {
+        entry: dict[str, Any] = {
             "id": rid,
-            "name": act.get("name", "Run"),
+            "name": act.get("name", "Workout"),
             "date": act.get("start_date_local", "")[:10],
             "start_date_local": act.get("start_date_local", ""),
             "sport_type": act.get("sport_type") or act.get("type") or "Run",
@@ -191,24 +188,43 @@ def build() -> None:
             "elapsed_time_s": int(act.get("elapsed_time", 0)),
             "elevation_m": round(act.get("total_elevation_gain", 0.0), 1),
             "avg_speed": round(act.get("average_speed", 0.0), 3),
-            "gap_speed": metrics["gap_speed"],
             "avg_hr": _round_or_none(metrics["avg_hr"], 1),
             "max_hr": int(round(act["max_heartrate"])) if act.get("max_heartrate") else None,
-            "avg_cadence": metrics["avg_cadence"],
-            "ef": metrics["ef"],
-            "gap_ef": metrics["gap_ef"],
-            "decoupling_pct": metrics["decoupling_pct"],
-            "flat_pace_at_hr_sec": metrics["flat_pace_at_hr_sec"],
             "has_streams": web_stream_path.exists(),
             "has_gps": bool(streams.get("latlng", {}).get("data")) or (
-                runs_by_id.get(rid, {}).get("has_gps", False)
+                items_by_id.get(rid, {}).get("has_gps", False)
             ),
         }
 
-    all_runs = sorted(runs_by_id.values(), key=lambda r: r.get("start_date_local", ""), reverse=True)
-    web_runs_path.write_text(json.dumps(all_runs, separators=(",", ":")), encoding="utf-8")
-    print(f"Built docs/data/runs.json ({len(all_runs)} runs) and wrote {written_streams} new stream file(s).")
+        if include_run_metrics:
+            entry.update(
+                {
+                    "gap_speed": metrics["gap_speed"],
+                    "avg_cadence": metrics["avg_cadence"],
+                    "ef": metrics["ef"],
+                    "gap_ef": metrics["gap_ef"],
+                    "decoupling_pct": metrics["decoupling_pct"],
+                    "flat_pace_at_hr_sec": metrics["flat_pace_at_hr_sec"],
+                }
+            )
+
+        items_by_id[rid] = entry
+
+    all_items = sorted(items_by_id.values(), key=lambda r: r.get("start_date_local", ""), reverse=True)
+    web_json_path.write_text(json.dumps(all_items, separators=(",", ":")), encoding="utf-8")
+    print(f"Built {web_json_path.relative_to(BASE_DIR)} ({len(all_items)} items, {written_streams} new streams).")
+    return written_streams
+
+
+def build() -> None:
+    WEB_DATA_DIR.mkdir(parents=True, exist_ok=True)
+    WEB_STREAMS_DIR.mkdir(parents=True, exist_ok=True)
+
+    _build_dataset(RAW_DATA_DIR / "runs_summary.json", WEB_DATA_DIR / "runs.json", include_run_metrics=True)
+    if (RAW_DATA_DIR / "cardio_summary.json").exists():
+        _build_dataset(RAW_DATA_DIR / "cardio_summary.json", WEB_DATA_DIR / "cardio.json", include_run_metrics=False)
 
 
 if __name__ == "__main__":
     build()
+

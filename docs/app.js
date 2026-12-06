@@ -3,9 +3,13 @@
 const state = {
   allRuns: [],
   filteredRuns: [],
+  allCardio: [],
+  filteredCardio: [],
   rangeDays: 180,
   unit: "km", // "km" | "mi"
   granularity: "week", // "week" | "month"
+  cardioGranularity: "week",
+  cardioSportFilter: "ALL",
   streamCache: new Map(),
   charts: {},
   map: null,
@@ -68,13 +72,16 @@ function destroyChart(key) {
 }
 
 function applyRangeFilter() {
-  if (!state.allRuns.length) {
+  const refList = state.allCardio.length ? state.allCardio : state.allRuns;
+  if (!refList.length) {
     state.filteredRuns = [];
+    state.filteredCardio = [];
     return;
   }
-  const latest = new Date(state.allRuns[0].date + "T00:00:00Z");
+  const latest = new Date(refList[0].date + "T00:00:00Z");
   const cutoff = new Date(latest.getTime() - state.rangeDays * 86400 * 1000);
   state.filteredRuns = state.allRuns.filter((r) => new Date(r.date + "T00:00:00Z") >= cutoff);
+  state.filteredCardio = state.allCardio.filter((r) => new Date(r.date + "T00:00:00Z") >= cutoff);
 }
 
 async function fetchStream(id) {
@@ -251,18 +258,19 @@ function renderFitnessTab() {
 
 /* ---------- TAB 2: STREAM EXPLORER ---------- */
 async function loadExplorerRun(runId) {
-  const run = state.allRuns.find((r) => r.id === runId);
+  const run = state.allRuns.find((r) => r.id === runId) || state.allCardio.find((r) => r.id === runId);
   if (!run) return;
 
   const metaEl = document.getElementById("explorer-meta");
   metaEl.innerHTML = `
     <span class="pill">${fmtDateDMY(run.date)}</span>
+    <span class="pill">${run.sport_type}</span>
     <span class="pill">${fmtDist(run.distance_km)}</span>
     <span class="pill">${fmtDuration(run.moving_time_s)}</span>
     <span class="pill">${fmtPaceFromSpeed(run.avg_speed)}</span>
     <span class="pill">HR: ${run.avg_hr ? Math.round(run.avg_hr) : "-"} / ${run.max_hr || "-"} bpm</span>
     <span class="pill">Elev: ${Math.round(run.elevation_m)} m</span>
-    <span class="pill">EF: ${run.ef !== null ? run.ef.toFixed(3) : "-"}</span>
+    <span class="pill">EF: ${run.ef != null ? run.ef.toFixed(3) : "-"}</span>
   `;
 
   const streams = await fetchStream(runId);
@@ -594,6 +602,105 @@ async function renderRunCompare() {
   });
 }
 
+/* ---------- TAB 4: CARDIO LOAD ---------- */
+function sportGroup(sport) {
+  if (sport === "Run" || sport === "TrailRun" || sport === "VirtualRun") return "Running";
+  if (sport === "Ride" || sport === "VirtualRide" || sport === "GravelRide" || sport === "MountainBikeRide") return "Cycling";
+  if (sport === "EBikeRide" || sport === "EMountainBikeRide") return "E-Bike";
+  if (sport === "Hike" || sport === "Walk") return "Hike / Walk";
+  return "Other Cardio";
+}
+
+function renderCardioTab() {
+  const all = state.filteredCardio;
+  const filtered = state.cardioSportFilter === "ALL"
+    ? all
+    : all.filter((w) => w.sport_type === state.cardioSportFilter);
+
+  const totalHrs = filtered.reduce((a, w) => a + w.moving_time_s, 0) / 3600;
+  const weeks = Math.max(1, state.rangeDays / 7);
+  const runHrs = all.filter((w) => sportGroup(w.sport_type) === "Running").reduce((a, w) => a + w.moving_time_s, 0) / 3600;
+  const bikeHrs = all.filter((w) => sportGroup(w.sport_type) === "Cycling").reduce((a, w) => a + w.moving_time_s, 0) / 3600;
+  const otherHrs = Math.max(0, all.reduce((a, w) => a + w.moving_time_s, 0) / 3600 - runHrs - bikeHrs);
+
+  document.getElementById("cardio-kpis").innerHTML = `
+    <div class="kpi"><div class="label">Workouts</div><div class="value">${filtered.length}</div><div class="sub">Last ${state.rangeDays} days</div></div>
+    <div class="kpi"><div class="label">Total Cardio</div><div class="value">${totalHrs.toFixed(1)} h</div><div class="sub">${(totalHrs / weeks).toFixed(1)} h / week</div></div>
+    <div class="kpi"><div class="label">Running</div><div class="value">${runHrs.toFixed(1)} h</div><div class="sub">${all.length ? Math.round((runHrs / (runHrs + bikeHrs + otherHrs || 1)) * 100) : 0}% of total</div></div>
+    <div class="kpi"><div class="label">Cycling</div><div class="value">${bikeHrs.toFixed(1)} h</div><div class="sub">${all.length ? Math.round((bikeHrs / (runHrs + bikeHrs + otherHrs || 1)) * 100) : 0}% of total</div></div>
+    <div class="kpi"><div class="label">E-Bike / Other</div><div class="value">${otherHrs.toFixed(1)} h</div><div class="sub">Hike, Stairs, Swim, etc.</div></div>
+  `;
+
+  const groups = [
+    { name: "Running", color: "#fc5200" },
+    { name: "Cycling", color: "#38bdf8" },
+    { name: "E-Bike", color: "#a78bfa" },
+    { name: "Hike / Walk", color: "#34d399" },
+    { name: "Other Cardio", color: "#fbbf24" },
+  ];
+
+  const buckets = new Map();
+  const chrono = [...filtered].reverse();
+  for (const w of chrono) {
+    const key = state.cardioGranularity === "month" ? w.date.slice(0, 7) : getWeekKey(w.date);
+    if (!buckets.has(key)) buckets.set(key, {});
+    const g = sportGroup(w.sport_type);
+    const b = buckets.get(key);
+    b[g] = (b[g] || 0) + w.moving_time_s / 3600;
+  }
+
+  const keys = Array.from(buckets.keys());
+  const labels = keys.map((k) => (state.cardioGranularity === "month" ? `${k.slice(5, 7)}/${k.slice(0, 4)}` : fmtDateDMY(k)));
+
+  destroyChart("cardioHours");
+  state.charts.cardioHours = new Chart(document.getElementById("chart-cardio-hours"), {
+    type: "bar",
+    data: {
+      labels,
+      datasets: groups.map((g) => ({
+        label: g.name,
+        data: keys.map((k) => Number((buckets.get(k)[g.name] || 0).toFixed(2))),
+        backgroundColor: g.color,
+        borderRadius: 2,
+      })),
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: { legend: { labels: { color: "#eef2f7" } } },
+      scales: {
+        x: { stacked: true, ticks: { color: "#9aa4b2", maxTicksLimit: 12 }, grid: { display: false } },
+        y: { stacked: true, ticks: { color: "#9aa4b2", callback: (v) => `${v}h` }, grid: { color: "#2a303c" } },
+      },
+    },
+  });
+
+  const tbody = document.querySelector("#cardio-table tbody");
+  tbody.innerHTML = filtered
+    .map((w) => `
+      <tr data-id="${w.id}" data-streams="${w.has_streams}" style="cursor:${w.has_streams ? "pointer" : "default"}">
+        <td>${fmtDateDMY(w.date)}</td>
+        <td>${w.sport_type}</td>
+        <td>${w.name}</td>
+        <td>${fmtDuration(w.moving_time_s)}</td>
+        <td>${w.distance_km > 0 ? fmtDist(w.distance_km) : "-"}</td>
+        <td>${w.elevation_m > 0 ? Math.round(w.elevation_m) + " m" : "-"}</td>
+        <td>${w.avg_hr ? Math.round(w.avg_hr) : "-"}</td>
+        <td>${w.max_hr || "-"}</td>
+        <td>${w.has_streams ? "View" : "-"}</td>
+      </tr>`)
+    .join("");
+
+  tbody.querySelectorAll("tr[data-streams='true']").forEach((tr) => {
+    tr.addEventListener("click", () => {
+      const id = Number(tr.dataset.id);
+      document.getElementById("explorer-select").value = String(id);
+      switchTab("explorer");
+      loadExplorerRun(id);
+    });
+  });
+}
+
 /* ---------- NAVIGATION & INIT ---------- */
 function switchTab(tabName) {
   document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === tabName));
@@ -603,6 +710,8 @@ function switchTab(tabName) {
     if (id) loadExplorerRun(id);
   } else if (tabName === "volume") {
     renderVolumeTab();
+  } else if (tabName === "cardio") {
+    renderCardioTab();
   } else if (tabName === "compare") {
     renderPeriodCompare();
     renderRunCompare();
@@ -614,6 +723,7 @@ function renderAll() {
   renderFitnessTab();
   const activeTab = document.querySelector(".tab.active")?.dataset.tab;
   if (activeTab === "volume") renderVolumeTab();
+  if (activeTab === "cardio") renderCardioTab();
   if (activeTab === "explorer") {
     const id = Number(document.getElementById("explorer-select").value);
     if (id) loadExplorerRun(id);
@@ -621,22 +731,39 @@ function renderAll() {
 }
 
 async function init() {
-  const res = await fetch("data/runs.json");
-  state.allRuns = await res.json();
+  const [runsRes, cardioRes] = await Promise.all([
+    fetch("data/runs.json"),
+    fetch("data/cardio.json").catch(() => null),
+  ]);
+  state.allRuns = await runsRes.json();
+  state.allCardio = cardioRes && cardioRes.ok ? await cardioRes.json() : state.allRuns;
 
-  if (state.allRuns.length) {
-    const newest = fmtDateDMY(state.allRuns[0].date);
-    const oldest = fmtDateDMY(state.allRuns[state.allRuns.length - 1].date);
-    document.getElementById("dataset-subtitle").textContent = `${state.allRuns.length} runs • ${oldest} – ${newest}`;
+  if (state.allCardio.length) {
+    const newest = fmtDateDMY(state.allCardio[0].date);
+    const oldest = fmtDateDMY(state.allCardio[state.allCardio.length - 1].date);
+    document.getElementById("dataset-subtitle").textContent =
+      `${state.allRuns.length} runs • ${state.allCardio.length} cardio workouts • ${oldest} – ${newest}`;
   }
 
-  // Populate run selectors
-  const optionsHtml = state.allRuns
+  // Populate sport filter for Cardio Load tab
+  const sports = Array.from(new Set(state.allCardio.map((w) => w.sport_type))).sort();
+  const sportSelect = document.getElementById("cardio-sport-filter");
+  sportSelect.innerHTML = `<option value="ALL">All Cardio Sports</option>` +
+    sports.map((s) => `<option value="${s}">${s}</option>`).join("");
+
+  // Populate Stream Explorer with all workouts that have streams
+  const streamWorkouts = state.allCardio.filter((w) => w.has_streams);
+  const explorerSource = streamWorkouts.length ? streamWorkouts : state.allRuns;
+  document.getElementById("explorer-select").innerHTML = explorerSource
+    .map((r) => `<option value="${r.id}">${fmtDateDMY(r.date)} [${r.sport_type}] — ${r.name} (${r.distance_km > 0 ? fmtDist(r.distance_km) : fmtDuration(r.moving_time_s)})</option>`)
+    .join("");
+
+  // Populate run comparison selectors
+  const runOptionsHtml = state.allRuns
     .map((r) => `<option value="${r.id}">${fmtDateDMY(r.date)} — ${r.name} (${fmtDist(r.distance_km)})</option>`)
     .join("");
-  document.getElementById("explorer-select").innerHTML = optionsHtml;
-  document.getElementById("compare-run-a").innerHTML = optionsHtml;
-  document.getElementById("compare-run-b").innerHTML = optionsHtml;
+  document.getElementById("compare-run-a").innerHTML = runOptionsHtml;
+  document.getElementById("compare-run-b").innerHTML = runOptionsHtml;
 
   // Pre-select Early Nov vs Early Dec runs if available
   const nov3 = state.allRuns.find((r) => r.date === "2026-11-03");
@@ -683,6 +810,18 @@ async function init() {
       renderVolumeTab();
     })
   );
+  document.querySelectorAll("#cardio-granularity button").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("#cardio-granularity button").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      state.cardioGranularity = btn.dataset.gran;
+      renderCardioTab();
+    })
+  );
+  sportSelect.addEventListener("change", (e) => {
+    state.cardioSportFilter = e.target.value;
+    renderCardioTab();
+  });
 
   document.getElementById("explorer-select").addEventListener("change", (e) => loadExplorerRun(Number(e.target.value)));
   ["period-a-start", "period-a-end", "period-b-start", "period-b-end"].forEach((id) =>

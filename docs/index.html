@@ -41,6 +41,7 @@
     <button class="tab active" data-tab="fitness">Fitness &amp; Illness</button>
     <button class="tab" data-tab="explorer">Stream Explorer</button>
     <button class="tab" data-tab="volume">Volume &amp; Elevation</button>
+    <button class="tab" data-tab="cardio">Cardio Load</button>
     <button class="tab" data-tab="compare">Compare</button>
   </nav>
 
@@ -159,7 +160,56 @@
       </div>
     </section>
 
-    <!-- TAB 4: COMPARE -->
+    <!-- TAB 4: CARDIO LOAD -->
+    <section id="tab-cardio" class="tab-panel">
+      <div class="kpi-grid" id="cardio-kpis"></div>
+
+      <div class="card toolbar-row">
+        <div class="segmented" id="cardio-granularity">
+          <button data-gran="week" class="active">Weekly</button>
+          <button data-gran="month">Monthly</button>
+        </div>
+        <select id="cardio-sport-filter">
+          <option value="ALL">All Cardio Sports</option>
+        </select>
+        <span class="hint">Excludes WeightTraining, Yoga, Pilates &amp; RockClimbing</span>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2>Total Cardio Hours by Sport</h2>
+          <span class="hint">Stacked hours per week / month</span>
+        </div>
+        <div class="chart-wrap tall"><canvas id="chart-cardio-hours"></canvas></div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2>Cardio Workouts</h2>
+          <span class="hint">Workouts with streams can be clicked to open in Stream Explorer</span>
+        </div>
+        <div class="table-wrap">
+          <table id="cardio-table">
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Sport</th>
+                <th>Workout</th>
+                <th>Duration</th>
+                <th>Dist</th>
+                <th>Elev</th>
+                <th>Avg HR</th>
+                <th>Max HR</th>
+                <th>Streams</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 5: COMPARE -->
     <section id="tab-compare" class="tab-panel">
       <div class="grid-2">
         <div class="card">

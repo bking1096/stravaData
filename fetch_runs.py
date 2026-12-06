@@ -11,6 +11,7 @@ from strava_client import BASE_DIR, get_activity_streams, list_activities
 
 DATA_DIR = BASE_DIR / "data"
 RUN_TYPES = {"Run", "TrailRun", "VirtualRun"}
+EXCLUDED_SPORTS = {"WeightTraining", "Yoga", "Pilates", "RockClimbing"}
 
 
 def format_pace_km(meters_per_sec: float) -> str:
@@ -53,33 +54,55 @@ def is_run(activity: dict[str, Any]) -> bool:
     return sport in RUN_TYPES
 
 
-def fetch_runs(
+def is_cardio(activity: dict[str, Any]) -> bool:
+    """Return True if the activity is a cardio workout (excluding strength/climbing/yoga/pilates)."""
+    sport = activity.get("sport_type") or activity.get("type")
+    return bool(sport) and sport not in EXCLUDED_SPORTS
+
+
+def fetch_activities(
     limit: Optional[int] = None,
     after_ts: Optional[int] = None,
+    include_cardio: bool = False,
     per_page: int = 100,
-    max_pages: int = 20,
+    max_pages: int = 30,
 ) -> list[dict[str, Any]]:
-    """Collect running activities matching optional limit and `after_ts` cutoff."""
-    runs: list[dict[str, Any]] = []
+    """Collect matching activities up to optional limit and `after_ts` cutoff."""
+    matched: list[dict[str, Any]] = []
+    predicate = is_cardio if include_cardio else is_run
     for page in range(1, max_pages + 1):
         activities = list_activities(page=page, per_page=per_page, after=after_ts)
         if not activities:
             break
         for act in activities:
-            if is_run(act):
-                runs.append(act)
-                if limit is not None and len(runs) >= limit:
-                    return runs
+            if predicate(act):
+                matched.append(act)
+                if limit is not None and len(matched) >= limit:
+                    return matched
         if len(activities) < per_page:
             break
-    return runs
+    return matched
+
+
+def _merge_summary(summary_path: Path, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    merged_by_id: dict[int, dict[str, Any]] = {}
+    if summary_path.exists():
+        for existing in json.loads(summary_path.read_text(encoding="utf-8")):
+            merged_by_id[existing["id"]] = existing
+    for act in items:
+        merged_by_id[act["id"]] = act
+    merged = sorted(merged_by_id.values(), key=lambda a: a.get("start_date", ""), reverse=True)
+    summary_path.write_text(json.dumps(merged, indent=2), encoding="utf-8")
+    return merged
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Fetch Strava running workouts and streams.")
-    parser.add_argument("--limit", type=int, default=None, help="Max number of runs to fetch (default: 5 unless --months/--days is set)")
-    parser.add_argument("--months", type=float, default=None, help="Fetch all runs from the last N months")
-    parser.add_argument("--days", type=int, default=None, help="Fetch all runs from the last N days")
+    parser = argparse.ArgumentParser(description="Fetch Strava workouts and streams.")
+    parser.add_argument("--limit", type=int, default=None, help="Max number of activities to fetch (default: 5 unless --months/--days is set)")
+    parser.add_argument("--months", type=float, default=None, help="Fetch activities from the last N months")
+    parser.add_argument("--days", type=int, default=None, help="Fetch activities from the last N days")
+    parser.add_argument("--include-cardio", action="store_true", help="Include all cardio sports (excluding WeightTraining/Yoga/Pilates/RockClimbing)")
+    parser.add_argument("--stream-months", type=float, default=None, help="Only download streams for non-run cardio within the last N months")
     parser.add_argument("--force", action="store_true", help="Re-download streams even if cached locally")
     args = parser.parse_args()
 
@@ -90,34 +113,40 @@ def main() -> None:
     elif args.days is not None:
         after_ts = int((datetime.now(timezone.utc) - timedelta(days=args.days)).timestamp())
 
+    stream_cutoff_iso: Optional[str] = None
+    if args.stream_months is not None:
+        s_days = int(round(args.stream_months * 30.4375))
+        stream_cutoff_iso = (datetime.now(timezone.utc) - timedelta(days=s_days)).strftime("%Y-%m-%d")
+
     limit = args.limit
     if limit is None and after_ts is None:
         limit = 5
 
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    runs = fetch_runs(limit=limit, after_ts=after_ts)
-    if not runs:
-        print("No running activities found.")
+    activities = fetch_activities(limit=limit, after_ts=after_ts, include_cardio=args.include_cardio)
+    if not activities:
+        print("No matching activities found.")
         return
 
-    # Merge with existing runs_summary.json so partial/incremental syncs keep history
-    summary_path = DATA_DIR / "runs_summary.json"
-    merged_by_id: dict[int, dict[str, Any]] = {}
-    if summary_path.exists():
-        for existing in json.loads(summary_path.read_text(encoding="utf-8")):
-            merged_by_id[existing["id"]] = existing
-    for act in runs:
-        merged_by_id[act["id"]] = act
-    merged_runs = sorted(merged_by_id.values(), key=lambda a: a.get("start_date", ""), reverse=True)
-    summary_path.write_text(json.dumps(merged_runs, indent=2), encoding="utf-8")
+    runs = [a for a in activities if is_run(a)]
+    if runs:
+        _merge_summary(DATA_DIR / "runs_summary.json", runs)
+    if args.include_cardio:
+        _merge_summary(DATA_DIR / "cardio_summary.json", activities)
 
-    # Sort newly fetched runs newest first for processing
-    runs.sort(key=lambda a: a.get("start_date", ""), reverse=True)
+    # Sort newest first for processing
+    activities.sort(key=lambda a: a.get("start_date", ""), reverse=True)
 
-    print(f"\nFound {len(runs)} run(s). Fetching streams...\n")
-    for idx, act in enumerate(runs, start=1):
+    print(f"\nFound {len(activities)} matching workout(s) ({len(runs)} runs). Fetching streams...\n")
+    downloaded = 0
+    for idx, act in enumerate(activities, start=1):
         act_id = act["id"]
         stream_file = DATA_DIR / f"streams_{act_id}.json"
+        act_date = act.get("start_date_local", "")[:10]
+
+        # Skip downloading old non-run streams if --stream-months cutoff is set
+        if not is_run(act) and stream_cutoff_iso and act_date < stream_cutoff_iso and not stream_file.exists():
+            continue
 
         if stream_file.exists() and not args.force:
             streams = json.loads(stream_file.read_text(encoding="utf-8"))
@@ -126,10 +155,14 @@ def main() -> None:
                 streams = get_activity_streams(act_id)
             except RuntimeError as exc:
                 if "HTTP 429" in str(exc):
-                    print(f"Rate limit hit after {idx - 1} runs. Re-run the same command in ~15 mins to resume (cached runs will be skipped).")
+                    print(f"Rate limit hit after {downloaded} new stream downloads. Re-run later to resume (cached workouts are skipped).")
                     break
-                raise
+                if "HTTP 404" in str(exc):
+                    streams = {}
+                else:
+                    raise
             stream_file.write_text(json.dumps(streams, indent=2), encoding="utf-8")
+            downloaded += 1
             time.sleep(0.15)
 
         dist_km = act.get("distance", 0.0) / 1000.0
