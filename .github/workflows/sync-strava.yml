@@ -1,0 +1,50 @@
+name: Sync Strava Runs
+
+on:
+  schedule:
+    - cron: "0 6 * * *" # Daily at 06:00 UTC
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "Number of recent days to sync"
+        required: false
+        default: "14"
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Fetch recent runs and streams from Strava
+        env:
+          STRAVA_CLIENT_ID: ${{ secrets.STRAVA_CLIENT_ID }}
+          STRAVA_CLIENT_SECRET: ${{ secrets.STRAVA_CLIENT_SECRET }}
+          STRAVA_REFRESH_TOKEN: ${{ secrets.STRAVA_REFRESH_TOKEN }}
+          SYNC_DAYS: ${{ github.event.inputs.days || '14' }}
+        run: |
+          python3 fetch_runs.py --days "$SYNC_DAYS"
+
+      - name: Rebuild compact web dataset
+        run: python3 build_web_data.py
+
+      - name: Commit and push updated data
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add docs/data/
+          if git diff --staged --quiet; then
+            echo "No new Strava data to commit."
+          else
+            git commit -m "Sync Strava running data"
+            git push
+          fi
