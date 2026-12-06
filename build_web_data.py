@@ -1,0 +1,188 @@
+"""Build compact web-ready JSON datasets for the GitHub Pages running dashboard."""
+
+import json
+from pathlib import Path
+from typing import Any, Optional
+
+BASE_DIR = Path(__file__).resolve().parent
+RAW_DATA_DIR = BASE_DIR / "data"
+WEB_DATA_DIR = BASE_DIR / "docs" / "data"
+WEB_STREAMS_DIR = WEB_DATA_DIR / "streams"
+
+MAX_STREAM_POINTS = 300
+
+
+def _round_or_none(val: Optional[float], digits: int = 1) -> Optional[float]:
+    return round(val, digits) if val is not None else None
+
+
+def compute_stream_metrics(act: dict[str, Any], streams: dict[str, Any]) -> dict[str, Any]:
+    """Compute Efficiency Factor, aerobic decoupling, cadence, and flat pace@HR from streams."""
+    vel = streams.get("velocity_smooth", {}).get("data", [])
+    hr = streams.get("heartrate", {}).get("data", [])
+    cad = streams.get("cadence", {}).get("data", [])
+    grd = streams.get("grade_smooth", {}).get("data", [])
+
+    ef: Optional[float] = None
+    decoupling: Optional[float] = None
+    avg_hr_stream: Optional[float] = None
+    flat_pace_sec: Optional[float] = None
+
+    if vel and hr:
+        pairs = [(v, h) for v, h in zip(vel, hr) if v > 1.2 and h > 60]
+        if len(pairs) >= 20:
+            avg_v = sum(v for v, _ in pairs) / len(pairs)
+            avg_h = sum(h for _, h in pairs) / len(pairs)
+            avg_hr_stream = round(avg_h, 1)
+            ef = round((avg_v * 60.0) / avg_h, 3)
+
+            mid = len(pairs) // 2
+            if mid >= 30:
+                ef1 = (sum(v for v, _ in pairs[:mid]) / mid * 60.0) / (sum(h for _, h in pairs[:mid]) / mid)
+                ef2 = (sum(v for v, _ in pairs[mid:]) / (len(pairs) - mid) * 60.0) / (
+                    sum(h for _, h in pairs[mid:]) / (len(pairs) - mid)
+                )
+                if ef1 > 0:
+                    decoupling = round(((ef1 - ef2) / ef1) * 100.0, 1)
+
+        if grd:
+            flat_pts = [v for v, h, g in zip(vel, hr, grd) if v > 1.5 and 145 <= h <= 160 and abs(g) <= 2.0]
+            if len(flat_pts) >= 45:
+                mean_flat_v = sum(flat_pts) / len(flat_pts)
+                if mean_flat_v > 0:
+                    flat_pace_sec = round(1000.0 / mean_flat_v, 1)
+
+    avg_cad: Optional[float] = None
+    if cad and vel:
+        cad_vals = [c * 2 for c, v in zip(cad, vel) if v > 1.2 and c > 0]
+        if cad_vals:
+            avg_cad = round(sum(cad_vals) / len(cad_vals), 1)
+    elif act.get("average_cadence"):
+        avg_cad = round(float(act["average_cadence"]) * 2, 1)
+
+    return {
+        "avg_hr": avg_hr_stream or act.get("average_heartrate"),
+        "avg_cadence": avg_cad,
+        "ef": ef,
+        "decoupling_pct": decoupling,
+        "flat_pace_at_hr_sec": flat_pace_sec,
+    }
+
+
+def downsample_streams(streams: dict[str, Any], max_points: int = MAX_STREAM_POINTS) -> dict[str, Any]:
+    """Downsample Strava streams to <= max_points for fast web rendering."""
+    time_arr = streams.get("time", {}).get("data", [])
+    n = len(time_arr)
+    if n == 0:
+        return {}
+
+    step = max(1, (n + max_points - 1) // max_points)
+    indices = list(range(0, n, step))
+    if indices[-1] != n - 1:
+        indices.append(n - 1)
+
+    dist_arr = streams.get("distance", {}).get("data", [])
+    vel_arr = streams.get("velocity_smooth", {}).get("data", [])
+    hr_arr = streams.get("heartrate", {}).get("data", [])
+    alt_arr = streams.get("altitude", {}).get("data", [])
+    cad_arr = streams.get("cadence", {}).get("data", [])
+    grd_arr = streams.get("grade_smooth", {}).get("data", [])
+    gps_arr = streams.get("latlng", {}).get("data", [])
+
+    out: dict[str, Any] = {
+        "time": [time_arr[i] for i in indices],
+    }
+
+    if len(dist_arr) == n:
+        out["distance_km"] = [round(dist_arr[i] / 1000.0, 3) for i in indices]
+    if len(vel_arr) == n:
+        out["pace_sec"] = [
+            round(min(1800.0, max(120.0, 1000.0 / vel_arr[i])), 1) if vel_arr[i] > 0.6 else None
+            for i in indices
+        ]
+    if len(hr_arr) == n:
+        out["hr"] = [int(round(hr_arr[i])) for i in indices]
+    if len(alt_arr) == n:
+        out["altitude"] = [round(alt_arr[i], 1) for i in indices]
+    if len(cad_arr) == n:
+        out["cadence"] = [int(round(cad_arr[i] * 2)) if cad_arr[i] > 0 else 0 for i in indices]
+    if len(grd_arr) == n:
+        out["grade"] = [round(grd_arr[i], 1) for i in indices]
+    if len(gps_arr) == n:
+        out["latlng"] = [[round(gps_arr[i][0], 5), round(gps_arr[i][1], 5)] for i in indices]
+
+    return out
+
+
+def build() -> None:
+    WEB_DATA_DIR.mkdir(parents=True, exist_ok=True)
+    WEB_STREAMS_DIR.mkdir(parents=True, exist_ok=True)
+
+    runs_by_id: dict[int, dict[str, Any]] = {}
+    web_runs_path = WEB_DATA_DIR / "runs.json"
+    if web_runs_path.exists():
+        for item in json.loads(web_runs_path.read_text(encoding="utf-8")):
+            runs_by_id[item["id"]] = item
+
+    raw_summary_path = RAW_DATA_DIR / "runs_summary.json"
+    if not raw_summary_path.exists():
+        print("No raw runs_summary.json found; nothing to update.")
+        return
+
+    raw_runs = json.loads(raw_summary_path.read_text(encoding="utf-8"))
+    written_streams = 0
+
+    for act in raw_runs:
+        rid = act["id"]
+        raw_stream_path = RAW_DATA_DIR / f"streams_{rid}.json"
+        web_stream_path = WEB_STREAMS_DIR / f"{rid}.json"
+
+        streams: dict[str, Any] = {}
+        if raw_stream_path.exists():
+            streams = json.loads(raw_stream_path.read_text(encoding="utf-8"))
+            if not web_stream_path.exists():
+                compact_streams = downsample_streams(streams)
+                web_stream_path.write_text(
+                    json.dumps(compact_streams, separators=(",", ":")),
+                    encoding="utf-8",
+                )
+                written_streams += 1
+
+        metrics = compute_stream_metrics(act, streams) if streams else {
+            "avg_hr": act.get("average_heartrate"),
+            "avg_cadence": round(float(act["average_cadence"]) * 2, 1) if act.get("average_cadence") else None,
+            "ef": None,
+            "decoupling_pct": None,
+            "flat_pace_at_hr_sec": None,
+        }
+
+        runs_by_id[rid] = {
+            "id": rid,
+            "name": act.get("name", "Run"),
+            "date": act.get("start_date_local", "")[:10],
+            "start_date_local": act.get("start_date_local", ""),
+            "sport_type": act.get("sport_type") or act.get("type") or "Run",
+            "distance_km": round(act.get("distance", 0.0) / 1000.0, 2),
+            "moving_time_s": int(act.get("moving_time", 0)),
+            "elapsed_time_s": int(act.get("elapsed_time", 0)),
+            "elevation_m": round(act.get("total_elevation_gain", 0.0), 1),
+            "avg_speed": round(act.get("average_speed", 0.0), 3),
+            "avg_hr": _round_or_none(metrics["avg_hr"], 1),
+            "max_hr": int(round(act["max_heartrate"])) if act.get("max_heartrate") else None,
+            "avg_cadence": metrics["avg_cadence"],
+            "ef": metrics["ef"],
+            "decoupling_pct": metrics["decoupling_pct"],
+            "flat_pace_at_hr_sec": metrics["flat_pace_at_hr_sec"],
+            "has_streams": web_stream_path.exists(),
+            "has_gps": bool(streams.get("latlng", {}).get("data")) or (
+                runs_by_id.get(rid, {}).get("has_gps", False)
+            ),
+        }
+
+    all_runs = sorted(runs_by_id.values(), key=lambda r: r.get("start_date_local", ""), reverse=True)
+    web_runs_path.write_text(json.dumps(all_runs, separators=(",", ":")), encoding="utf-8")
+    print(f"Built docs/data/runs.json ({len(all_runs)} runs) and wrote {written_streams} new stream file(s).")
+
+
+if __name__ == "__main__":
+    build()

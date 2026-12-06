@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Strava Running Analytics</title>
+  <link rel="stylesheet" href="styles.css" />
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    crossorigin=""
+  />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="dot"></span>
+      <div>
+        <h1>Running Analytics</h1>
+        <p id="dataset-subtitle" class="subtitle">Loading runs...</p>
+      </div>
+    </div>
+
+    <div class="controls">
+      <div class="segmented" id="range-selector" aria-label="Date range">
+        <button data-range="90">3M</button>
+        <button data-range="180" class="active">6M</button>
+        <button data-range="365">1Y</button>
+        <button data-range="1095">3Y</button>
+      </div>
+      <div class="segmented" id="unit-selector" aria-label="Pace unit">
+        <button data-unit="km" class="active">min/km</button>
+        <button data-unit="mi">min/mi</button>
+      </div>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button class="tab active" data-tab="fitness">Fitness &amp; Illness</button>
+    <button class="tab" data-tab="explorer">Stream Explorer</button>
+    <button class="tab" data-tab="volume">Volume &amp; Elevation</button>
+    <button class="tab" data-tab="compare">Compare</button>
+  </nav>
+
+  <main class="container">
+    <!-- TAB 1: FITNESS & ILLNESS -->
+    <section id="tab-fitness" class="tab-panel active">
+      <div class="kpi-grid" id="fitness-kpis"></div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header">
+            <h2>Efficiency Factor (Speed / HR)</h2>
+            <span class="hint">Higher = fitter/fresher; sharp drops often signal illness or fatigue</span>
+          </div>
+          <div class="chart-wrap"><canvas id="chart-ef"></canvas></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>Flat Pace @ 145–160 bpm</h2>
+            <span class="hint">Lower = faster at the same aerobic effort (|grade| &le; 2%)</span>
+          </div>
+          <div class="chart-wrap"><canvas id="chart-pace-hr"></canvas></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2>Runs in Selected Window</h2>
+          <span class="hint">Click any run to open its second-by-second streams &amp; GPS route</span>
+        </div>
+        <div class="table-wrap">
+          <table id="runs-table">
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Run</th>
+                <th>Dist</th>
+                <th>Time</th>
+                <th>Elev</th>
+                <th>Pace</th>
+                <th>Avg HR</th>
+                <th>Max HR</th>
+                <th>EF</th>
+                <th>Decoupling</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: STREAM EXPLORER -->
+    <section id="tab-explorer" class="tab-panel">
+      <div class="card explorer-bar">
+        <label for="explorer-select">Select Run:</label>
+        <select id="explorer-select"></select>
+        <div id="explorer-meta" class="meta-pills"></div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header">
+            <h2>Pace &amp; Heart Rate Stream</h2>
+            <span class="hint">Distance / time progression</span>
+          </div>
+          <div class="chart-wrap tall"><canvas id="chart-stream-pace-hr"></canvas></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>Elevation &amp; Cadence Stream</h2>
+            <span class="hint">Terrain profile &amp; turnover (spm)</span>
+          </div>
+          <div class="chart-wrap tall"><canvas id="chart-stream-elev-cad"></canvas></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2>GPS Route</h2>
+          <span id="gps-status" class="hint">Route map</span>
+        </div>
+        <div id="route-map" class="map-box"></div>
+      </div>
+    </section>
+
+    <!-- TAB 3: VOLUME & ELEVATION -->
+    <section id="tab-volume" class="tab-panel">
+      <div class="card toolbar-row">
+        <div class="segmented" id="volume-granularity">
+          <button data-gran="week" class="active">Weekly</button>
+          <button data-gran="month">Monthly</button>
+        </div>
+        <span class="hint">Aggregated across the selected date range above</span>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header">
+            <h2>Distance</h2>
+            <span class="hint">Total km / mi per period</span>
+          </div>
+          <div class="chart-wrap tall"><canvas id="chart-vol-dist"></canvas></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>Elevation Gain</h2>
+            <span class="hint">Total meters climbed per period</span>
+          </div>
+          <div class="chart-wrap tall"><canvas id="chart-vol-elev"></canvas></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: COMPARE -->
+    <section id="tab-compare" class="tab-panel">
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header">
+            <h2>Period vs Period</h2>
+            <span class="hint">Compare two date blocks side-by-side</span>
+          </div>
+          <div class="compare-controls">
+            <div>
+              <label>Period A</label>
+              <div class="date-pair">
+                <input type="date" id="period-a-start" />
+                <span>to</span>
+                <input type="date" id="period-a-end" />
+              </div>
+            </div>
+            <div>
+              <label>Period B</label>
+              <div class="date-pair">
+                <input type="date" id="period-b-start" />
+                <span>to</span>
+                <input type="date" id="period-b-end" />
+              </div>
+            </div>
+          </div>
+          <div id="period-compare-results" class="compare-table-wrap"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>Run vs Run</h2>
+            <span class="hint">Overlay pace &amp; HR streams of two runs</span>
+          </div>
+          <div class="compare-controls">
+            <div>
+              <label for="compare-run-a">Run A</label>
+              <select id="compare-run-a"></select>
+            </div>
+            <div>
+              <label for="compare-run-b">Run B</label>
+              <select id="compare-run-b"></select>
+            </div>
+          </div>
+          <div id="run-compare-stats" class="compare-table-wrap"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2>Overlaid Heart Rate Streams (Run A vs Run B)</h2>
+          <span class="hint">Aligned by % of run distance</span>
+        </div>
+        <div class="chart-wrap tall"><canvas id="chart-compare-streams"></canvas></div>
+      </div>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>
